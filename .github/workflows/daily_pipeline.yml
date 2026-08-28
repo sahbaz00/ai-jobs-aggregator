@@ -33,8 +33,32 @@ jobs:
       - name: Create required directories
         run: mkdir -p data
 
+      - name: Verify deployed code
+        run: |
+          echo "========================================"
+          echo "GIT COMMIT"
+          echo "========================================"
+          git rev-parse HEAD
+
+          echo "========================================"
+          echo "AGENT.PY MODEL"
+          echo "========================================"
+          grep -n "MODEL_NAME" core/agent.py
+
+          echo "========================================"
+          echo "SEARCHING FOR OLD MODEL"
+          echo "========================================"
+          grep -R "llama-3.3-70b-versatile" . --exclude-dir=.git || true
+
+          echo "========================================"
+          echo "FILES"
+          echo "========================================"
+          ls -la
+          ls -la core/
+
       - name: Run pipeline
         env:
+
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
