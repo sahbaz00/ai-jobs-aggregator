@@ -234,6 +234,7 @@ def main():
 
             # --- PHASE 4: STORAGE ---
             database.save_evaluation(conn, job, base_score, ai_reasoning)
+            time.sleep(3)
 
         except json.JSONDecodeError:
             print(f"      [-] Extraction failed. LLM did not return valid JSON. Skipping.")
