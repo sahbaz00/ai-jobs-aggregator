@@ -186,6 +186,10 @@ def main():
         prompt = prompt.replace("{company}", job['company'])
         prompt = prompt.replace("{job_description}", job_description)
 
+        print(f"DEBUG MODEL_NAME = {MODEL_NAME!r}")
+        print(f"DEBUG agent.py = {os.path.abspath(__file__)}")
+
+
         try:
             response = client.chat.completions.create(
                 model=MODEL_NAME,
