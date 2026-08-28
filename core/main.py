@@ -43,7 +43,7 @@ def run_pipeline():
                 result = subprocess.run(
                     command, 
                     cwd=base_dir, 
-                    capture_output=True, 
+                    # capture_output=True, 
                     text=True, 
                     check=True
                 )
