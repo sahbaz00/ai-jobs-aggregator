@@ -12,6 +12,42 @@ from core.database import mark_jobs_as_sent
 dotenv_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env')
 load_dotenv(dotenv_path=dotenv_path)
 
+GMAIL_ATTEMPTS = [
+    ("SSL on port 465", 465, False),
+    ("STARTTLS on port 587", 587, True),
+]
+
+def send_via_gmail(msg, sender_email, app_password):
+    """Sends msg through Gmail and reports EXACTLY which step failed.
+    Tries port 465 first, then port 587 as a fallback. Returns True/False."""
+    for label, port, use_starttls in GMAIL_ATTEMPTS:
+        step = "connect"
+        try:
+            print(f"    -> Trying {label}...")
+            if use_starttls:
+                smtp = smtplib.SMTP("smtp.gmail.com", port, timeout=30)
+            else:
+                smtp = smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=30)
+            with smtp:
+                if use_starttls:
+                    step = "starttls"
+                    smtp.starttls()
+                step = "login"
+                smtp.login(sender_email, app_password)
+                step = "send"
+                smtp.send_message(msg)
+            print(f"    -> Sent successfully using {label}.")
+            return True
+        except smtplib.SMTPAuthenticationError as e:
+            # Gmail answered and said no: retrying on another port will not help.
+            print(f"    [-] {label}: Gmail REJECTED the login (code {e.smtp_code}). "
+                  f"The app password is wrong, revoked, or the account blocked the sign-in.")
+            return False
+        except Exception as e:
+            print(f"    [-] {label}: failed at step '{step}' -> {type(e).__name__}: {e}")
+    return False
+
+
 def send_daily_digest():
     """Generates a native HTML email directly from Supabase and sends it."""
     print("[*] Initializing HTML Email Engine...")
@@ -122,9 +158,10 @@ def send_daily_digest():
 
     print(f"[*] Connecting to SMTP server to email {receiver_email}...")
     try:
-        with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
-            smtp.login(sender_email, app_password)
-            smtp.send_message(msg)
+        if not send_via_gmail(msg, sender_email, app_password):
+            # DO NOT mark as sent: the jobs stay 'unsent' and the next run tries again
+            print("[-] Digest NOT delivered. Jobs stay marked as unsent, so the next run will retry.")
+            return False
 
         # Only mark as sent AFTER email confirmed delivered
         sent_urls = [job[4] for job in jobs]  # url is index 4
@@ -135,8 +172,7 @@ def send_daily_digest():
         return True
 
     except Exception as e:
-        print(f"[-] Failed to send email: {e}")
-        # DO NOT mark as sent if email failed
+        print(f"[-] Email was sent, but updating the database failed: {e}")
         return False
 
     finally:
@@ -170,16 +206,13 @@ ERROR TRACEBACK:
 Please check the server logs.
     """)
 
-    try:
-        with smtplib.SMTP_SSL('smtp.gmail.com', 465) as smtp:
-            smtp.login(sender_email, app_password)
-            smtp.send_message(msg)
+    if send_via_gmail(msg, sender_email, app_password):
         print("[+] SUCCESS: Error alert delivered to your inbox.")
         return True
-    except Exception as e:
-        print(f"[-] Failed to send error alert: {e}")
-        return False
+    print("[-] Failed to send error alert.")
+    return False
 
 
 if __name__ == "__main__":
-    send_daily_digest()
+    ok = send_daily_digest()
+    sys.exit(0 if ok else 1)   # non-zero exit => the pipeline (and GitHub) show a red failure
