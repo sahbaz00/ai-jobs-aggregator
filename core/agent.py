@@ -6,11 +6,41 @@ from bs4 import BeautifulSoup
 import time
 import sys
 import os
-from groq import Groq
+from groq import Groq, RateLimitError, AuthenticationError
 from dotenv import load_dotenv
 load_dotenv() # to load .env file content which we need to grab API key
 
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+
+# ==========================================
+# GROQ CALL WRAPPER (rate-limit handling)
+# ==========================================
+MAX_RETRIES = 5          # how many times we try one call before giving up
+MAX_WAIT_SECONDS = 90    # a longer wait than this means a DAILY limit, not a per-minute one
+PAUSE_BETWEEN_JOBS = 12  # 2 Groq calls per job and a 10 requests/minute limit => at least 12s per job
+
+class DailyQuotaReached(Exception):
+    """Groq told us to wait too long: today's free quota is used up."""
+
+def _seconds_to_wait(error, attempt):
+    """How long should we wait before retrying? Prefer what Groq tells us."""
+    header = error.response.headers.get("retry-after")
+    try:
+        return float(header) + 1          # +1s safety margin
+    except (TypeError, ValueError):
+        return 5 * 2 ** (attempt - 1)     # fallback: 5s, 10s, 20s, 40s...
+
+def call_groq(**kwargs):
+    """Same as client.chat.completions.create(...) but waits and retries on 429."""
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except RateLimitError as e:
+            wait = _seconds_to_wait(e, attempt)
+            if wait > MAX_WAIT_SECONDS or attempt == MAX_RETRIES:
+                raise DailyQuotaReached(f"Groq asked us to wait {wait:.0f}s (attempt {attempt}/{MAX_RETRIES})") from e
+            print(f"      [~] Rate limit hit. Waiting {wait:.0f}s, then retrying (attempt {attempt}/{MAX_RETRIES})...")
+            time.sleep(wait)
 
 # ==========================================
 # PHASE 0: STATIC PROFILE LOADING
@@ -177,6 +207,7 @@ def main():
     # Define your model here (Update to what you have installed: llama3.1, qwen2.5, gemma2)
     MODEL_NAME = "openai/gpt-oss-120b" #"llama-3.3-70b-versatile" # "llama-3.1-8b-instant" (only to test, because 70b is better)
 
+    stopped_early = False
     for job in new_jobs_to_evaluate:
         print(f"\n[*] Processing: {job['title']} at {job['company']}")
         job_description = fetch_job_description(job['link'])
@@ -191,7 +222,7 @@ def main():
 
 
         try:
-            response = client.chat.completions.create(
+            response = call_groq(
                 model=MODEL_NAME,
                 messages=[
                     {"role": "system", "content": "You are a strict data extraction API. Return only valid JSON. No explanation. No markdown."},
@@ -221,7 +252,7 @@ def main():
             Task: Write exactly TWO sentences summarizing why this candidate is or isn't a fit based on the data above.
             Do NOT output JSON. Just write the two sentences.
             """
-            eval_response = client.chat.completions.create(
+            eval_response = call_groq(
                 model=MODEL_NAME,
                 messages=[
                     {"role": "system", "content": "You are a technical recruiter. Be concise and honest."},
@@ -234,18 +265,27 @@ def main():
 
             # --- PHASE 4: STORAGE ---
             database.save_evaluation(conn, job, base_score, ai_reasoning)
-            time.sleep(3)
+            time.sleep(PAUSE_BETWEEN_JOBS)
 
+        except DailyQuotaReached as e:
+            print(f"      [!] Groq limit reached: {e}")
+            print("      [!] Stopping early. Jobs already saved are kept; the rest will be evaluated in the next run.")
+            stopped_early = True
+            break
+        except AuthenticationError:
+            print("      [!] FATAL: Groq rejected the API key (401). Check or renew GROQ_API_KEY.")
+            sys.exit(1)
         except json.JSONDecodeError:
             print(f"      [-] Extraction failed. LLM did not return valid JSON. Skipping.")
             continue
         except Exception as e:
-            print(f"      [-] Error processing {job['title']}: {e}")
-            if "groq" in str(e).lower() or "401" in str(e) or "api" in str(e).lower():
-                print("      [!] FATAL: Groq API error. Check your GROQ_API_KEY.")
-                sys.exit(1)
+            print(f"      [-] Error processing {job['title']}: {e}. Skipping this job.")
+            continue
 
-    print("\n[+] SUCCESS: V3 Hybrid Pipeline Complete!")
+    if stopped_early:
+        print("\n[+] Stopped early because of Groq limits. Partial results are saved.")
+    else:
+        print("\n[+] SUCCESS: V3 Hybrid Pipeline Complete!")
 
 if __name__ == "__main__":
     main()
