@@ -10,7 +10,7 @@ on:
 
 jobs:
   run-pipeline:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # ubuntu-latest; we changed it because we had an error since latest uses the newest version
 
     steps:
       - name: Checkout repository
